@@ -197,12 +197,12 @@ function drawTable() {
       <td class="sum ${sm.cls}">${sm.work}</td><td class="sum">${sm.t ? (sm.t.lo === sm.t.hi ? sm.t.lo : sm.t.lo + '〜' + sm.t.hi) : '-'}</td>
       <td class="sum">${sm.paid}</td><td class="sum">${sm.off}</td><td class="sum">${sm.weekly}</td></tr>`;
   }).join('');
-  // 合計の行：B型は2人以下、花屋は0人で赤字（日曜・祝日は休みなので色を付けない）
-  const foot = [['B型', n => n <= 2], ['花屋', n => n === 0]].map(([g, low]) => `<tr class="tot"><td class="name"><b>${g} 人数</b></td>${days.map(d => {
+  // 合計の行：B型は平日2人以下・土曜1人以下、花屋は0人で赤字（日曜・祝日は休みなので色を付けない）
+  const foot = [['B型', (n, d) => n <= (d.dow === 6 ? 1 : 2)], ['花屋', n => n === 0]].map(([g, low]) => `<tr class="tot"><td class="name"><b>${g} 人数</b></td>${days.map(d => {
     const n = dailyCount(d.date, g);
     const closed = d.dow === 0 || S.holidays[d.date];
     if (closed && !n) return '<td class="closed"></td>';
-    return `<td class="${!closed && low(n) ? 'short' : ''}">${n}</td>`;
+    return `<td class="${!closed && low(n, d) ? 'short' : ''}">${n}</td>`;
   }).join('')}<td colspan="5"></td></tr>`).join('');
   $('#grid').classList.toggle('edit', !!S.pin);
   $('#grid').innerHTML = `
