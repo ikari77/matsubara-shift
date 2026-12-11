@@ -21,7 +21,7 @@ function apiAiDraft(pin, payload) {
       headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
       payload: JSON.stringify({
         model: PROPS.getProperty('AI_MODEL') || 'claude-sonnet-5-5',
-        max_tokens: 8000,
+        max_tokens: 16000,
         system: 'あなたは就労継続支援B型事業所のシフト作成担当です。条件を守って、空いているマスに入れるシフトを考えます。回答は指定されたJSONの形で返します。',
         messages: [{ role: 'user', content: prompt }],
         output_config: {
@@ -36,17 +36,9 @@ function apiAiDraft(pin, payload) {
                     type: 'object',
                     properties: {
                       no: { type: 'integer' },
-                      entries: {
-                        type: 'array',
-                        items: {
-                          type: 'object',
-                          properties: { day: { type: 'integer' }, code: { type: 'string' } },
-                          required: ['day', 'code'],
-                          additionalProperties: false,
-                        },
-                      },
+                      line: { type: 'string', description: '1日目から順に1日1文字。シフトの記号か、入れない日は「・」' },
                     },
-                    required: ['no', 'entries'],
+                    required: ['no', 'line'],
                     additionalProperties: false,
                   },
                 },
@@ -76,9 +68,12 @@ function apiAiDraft(pin, payload) {
     let json;
     try { json = parseJsonLoose_(text); }
     catch (e) { console.warn('読めない回答: ' + text.slice(0, 1000)); throw new Error('AIの回答を読み取れませんでした（AIの返事：' + text.slice(0, 120) + '）'); }
-    // entries 形式を days 形式にそろえる
+    // line（1日1文字）を days 形式にそろえる
     (json.rows || []).forEach(r => {
-      if (Array.isArray(r.entries)) { r.days = {}; r.entries.forEach(x => { r.days[String(x.day)] = x.code; }); }
+      r.days = {};
+      Array.from(String(r.line || '').replace(/\s/g, '')).forEach((ch, i) => {
+        if (ch !== '・' && ch !== '.' && ch !== '休' && ch !== '有') r.days[String(i + 1)] = ch;
+      });
     });
 
     // 検証：空いているマスだけ、出勤の種類だけ、その月の日付だけ
@@ -148,9 +143,11 @@ function buildAiPrompt_(p, work, codeOf) {
     p.instruction ? '- 今回の指示：' + p.instruction : null,
     '',
     '## 回答のしかた',
-    'JSONで返す。例：{"rows":[{"no":1,"entries":[{"day":4,"code":"A"},{"day":5,"code":"A"}]}],"comment":"守れなかった条件や気をつける点を日本語で2〜3文"}',
-    '- no はスタッフの No.、day は日にち、code はシフトの記号',
-    '- 入れるマスだけを書く。入れない人は rows に含めなくてよい',
+    'JSONで返す。例（' + p.days.length + '日の月）：{"rows":[{"no":1,"line":"' + '・・・AA・・AAAA・・AAAA・・AAAA・・AAAA・・AAA'.slice(0, p.days.length) + '"}],"comment":"守れなかった条件や気をつける点を日本語で2〜3文"}',
+    '- no はスタッフの No.。line は1日目から' + p.days.length + '日目まで、ちょうど' + p.days.length + '文字',
+    '- line には、あなたが新しく入れるシフトの記号だけを書き、それ以外の日（入力済みの日も含む）はすべて「・」にする',
+    '- 新しく入れる日がない人は rows に含めなくてよい',
+    '- 考えた過程は書かず、結果だけを返す',
   ].filter(x => x !== null).join('\n');
 }
 
