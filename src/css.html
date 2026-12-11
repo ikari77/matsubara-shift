@@ -57,9 +57,12 @@ table.grid{border-collapse:separate;border-spacing:0;font-size:13px}
 .grid td.sum.low{color:var(--warn);font-weight:bold}
 .grid td.sum.high{color:var(--bad);font-weight:bold}
 .grid td.sum.ok{color:var(--good);font-weight:bold}
-.grid tfoot td{background:#fafbfc;height:30px;font-size:13px;position:sticky;bottom:0}
+.grid tfoot td{background:#e3ebf5;font-weight:bold;height:30px;font-size:13px;position:sticky;bottom:0}
 .grid tfoot tr:first-child td{bottom:30px}
-.grid tfoot td.name{z-index:3}
+.grid tfoot td.name{z-index:3;background:#d6e2f0}
+.grid tfoot td.closed{background:#d9dee5}
+.grid tfoot td.short{color:var(--bad);background:#fde8e8}
+.grid tfoot tr:first-child td{border-top:2px solid #9fb3cc}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--sub);margin-top:8px}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:50%;background:#9ca3af;margin-right:4px}
 .legend i.c{border-radius:2px;background:none;border:2px solid var(--bad)}
