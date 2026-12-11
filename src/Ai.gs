@@ -22,8 +22,32 @@ function apiAiDraft(pin, payload) {
       payload: JSON.stringify({
         model: PROPS.getProperty('AI_MODEL') || 'claude-sonnet-5-5',
         max_tokens: 8000,
-        system: 'あなたは就労継続支援B型事業所のシフト作成担当です。条件を守って、空いているマスに入れるシフトを考えます。回答は指定されたJSONだけを返します。',
+        system: 'あなたは就労継続支援B型事業所のシフト作成担当です。条件を守って、空いているマスに入れるシフトを考えます。回答は submit_shifts ツールで提出します。',
         messages: [{ role: 'user', content: prompt }],
+        tools: [{
+          name: 'submit_shifts',
+          description: '考えたシフトの下書きを提出する',
+          input_schema: {
+            type: 'object',
+            properties: {
+              rows: {
+                type: 'array',
+                description: 'シフトを入れるスタッフごとの行',
+                items: {
+                  type: 'object',
+                  properties: {
+                    no: { type: 'integer', description: 'スタッフの No.' },
+                    days: { type: 'object', description: 'キー=日にち（数字の文字列）、値=シフトの記号', additionalProperties: { type: 'string' } },
+                  },
+                  required: ['no', 'days'],
+                },
+              },
+              comment: { type: 'string', description: '守れなかった条件や気をつける点（日本語2〜3文）' },
+            },
+            required: ['rows', 'comment'],
+          },
+        }],
+        tool_choice: { type: 'tool', name: 'submit_shifts' },
       }),
       muteHttpExceptions: true,
     });
@@ -38,8 +62,15 @@ function apiAiDraft(pin, payload) {
     const data = JSON.parse(body);
     console.log('AI応答 ' + ((Date.now() - t0) / 1000) + '秒, stop=' + data.stop_reason + ', usage=' + JSON.stringify(data.usage));
     if (data.stop_reason === 'max_tokens') throw new Error('AIの回答が長すぎて途中で切れました。もう一度試してください');
-    const text = data.content.filter(c => c.type === 'text').map(c => c.text).join('');
-    const json = parseJsonLoose_(text);
+    const tool = (data.content || []).find(c => c.type === 'tool_use');
+    let json;
+    if (tool && tool.input) json = tool.input;
+    else {
+      const text = (data.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
+      console.warn('ツール以外の回答: ' + text.slice(0, 1000));
+      try { json = parseJsonLoose_(text); }
+      catch (e) { throw new Error('AIの回答を読み取れませんでした（AIの返事：' + text.slice(0, 120) + '）'); }
+    }
 
     // 検証：空いているマスだけ、出勤の種類だけ、その月の日付だけ
     const days = payload.days.map(d => d.date);
@@ -81,7 +112,7 @@ function buildAiPrompt_(p, work, codeOf) {
     ].join(' / ');
     return 'No.' + s.no + ' ' + s.name + '（' + info + '）\n  ' + s.current.map(cellMark).join(' ');
   }).join('\n');
-  const typeLines = work.map(t => codeOf[t.label] + ' = ' + t.label + (t.dailyGroup ? '（' + t.dailyGroup + 'の人数に数える）' : '（人数に数えない）')).join('\n');
+  const typeLines = work.map(t => codeOf[t.label] + ' = ' + t.label + (t.short && t.short !== t.label ? '（略して「' + t.short + '」）' : '') + (t.dailyGroup ? '（' + t.dailyGroup + 'の人数に数える）' : '（人数に数えない）')).join('\n');
   const r = p.rules || {};
 
   return [
@@ -107,8 +138,8 @@ function buildAiPrompt_(p, work, codeOf) {
     r.aiNote ? '- いつもの注意：' + r.aiNote : null,
     p.instruction ? '- 今回の指示：' + p.instruction : null,
     '',
-    '## 回答の形（JSONだけ。説明文やコードブロックは不要）',
-    '{"rows":[{"no":1,"days":{"4":"A","5":"A"}}],"comment":"守れなかった条件や気をつける点を日本語で2〜3文"}',
+    '## 回答のしかた',
+    'submit_shifts ツールで提出する。例：{"rows":[{"no":1,"days":{"4":"A","5":"A"}}],"comment":"…"}',
     '- no はスタッフの No.、days のキーは日にち（数字）、値はシフトの記号',
     '- 入れるマスだけを書く。入れない人は rows に含めなくてよい',
   ].filter(x => x !== null).join('\n');

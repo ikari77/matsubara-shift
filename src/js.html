@@ -335,7 +335,7 @@ function aiPayload(instruction) {
       hours: st.hours, defaultShift: st.defaultShift, fixedDays: st.fixedDays, note: st.note,
       current: days.map(d => { const c = cellOf(st.id, d.date); return c.value || c.oplus || ''; }),
     })),
-    types: sortByOrder(S.shiftTypes).map(t => ({ label: t.label, category: t.category, dailyGroup: t.dailyGroup })),
+    types: sortByOrder(S.shiftTypes).map(t => ({ label: t.label, short: t.short, category: t.category, dailyGroup: t.dailyGroup })),
     rules: S.rules, instruction,
   };
 }
