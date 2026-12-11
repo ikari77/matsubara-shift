@@ -1,0 +1,97 @@
+<style>
+:root{
+  --bg:#f6f7f9; --card:#fff; --line:#e3e6ea; --text:#1f2933; --sub:#6b7280;
+  --main:#2f6fb3; --main-d:#245a93; --warn:#d97706; --bad:#dc2626; --good:#15803d;
+  --sun:#fdecec; --sat:#eef4fd;
+}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Hiragino Sans","Noto Sans JP","Yu Gothic UI",sans-serif;background:var(--bg);color:var(--text);font-size:15px}
+header{display:flex;align-items:center;gap:12px;padding:10px 14px;background:var(--main);color:#fff;position:sticky;top:0;z-index:30}
+header h1{font-size:17px;margin:0;flex:1;white-space:nowrap}
+.month{display:flex;align-items:center;gap:4px;font-weight:bold;font-size:16px}
+.icon{background:rgba(255,255,255,.18);color:#fff;border:0;border-radius:8px;width:40px;height:40px;font-size:22px;cursor:pointer}
+.badge{background:#fff;color:var(--main);border-radius:99px;padding:2px 10px;font-size:12px;font-weight:bold}
+nav{display:flex;gap:4px;padding:8px 10px 0;background:#fff;border-bottom:1px solid var(--line);overflow-x:auto;position:sticky;top:60px;z-index:29}
+nav button{border:0;background:none;padding:10px 14px;font-size:15px;color:var(--sub);border-bottom:3px solid transparent;cursor:pointer;white-space:nowrap;min-height:44px}
+nav button.on{color:var(--main);border-bottom-color:var(--main);font-weight:bold}
+main{padding:12px;max-width:1600px;margin:0 auto}
+.loading{color:var(--sub);text-align:center;padding:40px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+.card h2{font-size:16px;margin:0 0 10px}
+.hint{color:var(--sub);font-size:13px;margin:4px 0 10px;line-height:1.6}
+.btn{border:1px solid var(--line);background:#fff;border-radius:10px;padding:0 16px;min-height:44px;font-size:15px;cursor:pointer;color:var(--text)}
+.btn.primary{background:var(--main);border-color:var(--main);color:#fff;font-weight:bold}
+.btn.primary:hover{background:var(--main-d)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.small{min-height:36px;padding:0 10px;font-size:13px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.spacer{flex:1}
+.dirty{color:var(--warn);font-weight:bold;font-size:13px}
+
+/* パレット */
+.palette{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.chip{border:2px solid transparent;border-radius:99px;padding:0 12px;min-height:40px;font-size:14px;cursor:pointer;background:#eee}
+.chip.on{border-color:var(--text);font-weight:bold;box-shadow:0 1px 4px rgba(0,0,0,.2)}
+.chip.erase{background:#fff;border:2px dashed #bbb}
+.chip.erase.on{border-style:solid;border-color:var(--text)}
+
+/* シフト表 */
+.gridwrap{overflow:auto;max-height:calc(100vh - 250px);border:1px solid var(--line);border-radius:10px;background:#fff}
+table.grid{border-collapse:separate;border-spacing:0;font-size:13px}
+.grid th,.grid td{border-right:1px solid var(--line);border-bottom:1px solid var(--line);text-align:center;padding:0}
+.grid thead th{position:sticky;top:0;background:#fafbfc;z-index:3;height:24px;min-width:44px;font-weight:normal}
+.grid thead tr:nth-child(2) th{top:24px}
+.grid th.name,.grid td.name{position:sticky;left:0;background:#fff;z-index:2;text-align:left;padding:4px 8px;min-width:120px;max-width:150px}
+.grid thead th.name{z-index:4;background:#fafbfc}
+.grid td.name b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.grid td.name small{color:var(--sub);font-size:11px}
+.grid .sun{background:var(--sun)!important}
+.grid .sat{background:var(--sat)!important}
+.grid td.cell{height:44px;min-width:44px;cursor:pointer;font-size:12px;line-height:1.15;position:relative;user-select:none}
+.grid td.cell:hover{outline:2px solid var(--main);outline-offset:-2px}
+.grid td.cell.opl::after{content:"";position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%;background:#9ca3af}
+.grid td.cell.conflict{outline:2px solid var(--bad);outline-offset:-2px}
+.grid td.cell.draft{font-style:italic}
+.grid td.sum{min-width:52px;font-size:13px;background:#fbfbfc}
+.grid td.sum.low{color:var(--warn);font-weight:bold}
+.grid td.sum.high{color:var(--bad);font-weight:bold}
+.grid td.sum.ok{color:var(--good);font-weight:bold}
+.grid tfoot td{background:#fafbfc;height:30px;font-size:13px;position:sticky;bottom:0}
+.grid tfoot tr:first-child td{bottom:30px}
+.grid tfoot td.name{z-index:3}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--sub);margin-top:8px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:50%;background:#9ca3af;margin-right:4px}
+.legend i.c{border-radius:2px;background:none;border:2px solid var(--bad)}
+
+/* 下から出るシート */
+[hidden]{display:none!important}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:50;display:flex;align-items:flex-end;justify-content:center}
+.sheet .panel{background:#fff;border-radius:16px 16px 0 0;padding:16px;width:100%;max-width:560px;max-height:80vh;overflow:auto}
+.sheet h3{margin:0 0 4px;font-size:16px}
+.sheet .opts{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin:12px 0}
+.sheet .opts button{min-height:52px;border-radius:10px;border:1px solid var(--line);font-size:15px;cursor:pointer}
+@media(min-width:900px){.sheet{align-items:center}.sheet .panel{border-radius:16px}}
+
+/* フォーム・表 */
+textarea{width:100%;min-height:180px;font-family:monospace;font-size:13px;border:1px solid var(--line);border-radius:8px;padding:8px}
+input,select{font-size:15px;border:1px solid var(--line);border-radius:8px;padding:6px 8px;min-height:40px;background:#fff;max-width:100%}
+table.list{border-collapse:collapse;width:100%;font-size:14px}
+table.list .btn.small{white-space:nowrap}
+table.list th,table.list td{border-bottom:1px solid var(--line);padding:6px;text-align:left;vertical-align:middle}
+table.list th{font-size:12px;color:var(--sub);font-weight:normal;white-space:nowrap}
+table.list input,table.list select{width:100%;min-width:70px}
+.scrollx{overflow-x:auto}
+.ok{color:var(--good)} .ng{color:var(--bad)} .wn{color:var(--warn)}
+.stat{display:flex;gap:16px;flex-wrap:wrap;margin:8px 0}
+.stat div{background:var(--bg);border-radius:10px;padding:8px 12px}
+.stat b{font-size:20px;display:block}
+
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(120px);background:#222;color:#fff;padding:12px 20px;border-radius:10px;transition:.25s;z-index:60;max-width:90vw}
+#toast.show{transform:translateX(-50%) translateY(0)}
+@media(max-width:600px){
+  header h1{font-size:15px} main{padding:8px} .gridhint{display:none}
+  nav{top:60px}
+  .gridwrap{max-height:calc(100vh - 230px)}
+  .grid th.name,.grid td.name{min-width:92px;max-width:100px}
+}
+</style>

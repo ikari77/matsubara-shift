@@ -1,0 +1,659 @@
+<script>
+/* ========== 共通部品 ========== */
+function api(fn, ...args) {
+  return new Promise((resolve, reject) => {
+    google.script.run
+      .withSuccessHandler(r => r && r.ok === false ? reject(new Error(r.error)) : resolve(r ? r.data : r))
+      .withFailureHandler(reject)[fn](...args);
+  });
+}
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2800);
+}
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+const $ = sel => document.querySelector(sel);
+const PinStore = {
+  get() { try { return localStorage.getItem('matsubaraShiftPin') || ''; } catch (e) { return ''; } },
+  set(v) { try { localStorage.setItem('matsubaraShiftPin', v); } catch (e) {} },
+  clear() { try { localStorage.removeItem('matsubaraShiftPin'); } catch (e) {} },
+};
+async function ensureAdmin() {
+  if (S.pin) return S.pin;
+  let pin = PinStore.get();
+  if (!pin) pin = window.prompt('管理者PINを入力してください（変更・保存に必要です）') || '';
+  if (!pin) throw new Error('PINが入力されませんでした');
+  try { await api('apiCheckPin', pin); PinStore.set(pin); S.pin = pin; $('#adminBadge').hidden = false; return pin; }
+  catch (e) { PinStore.clear(); toast(e.message); throw e; }
+}
+async function busy(btn, fn) {
+  if (btn) btn.disabled = true;
+  try { return await fn(); }
+  catch (e) {
+    if (/PIN/.test(e.message)) { PinStore.clear(); S.pin = ''; $('#adminBadge').hidden = true; }
+    toast(e.message); console.error(e);
+  }
+  finally { if (btn) btn.disabled = false; }
+}
+
+/* ========== 状態 ========== */
+const DOW = ['日','月','火','水','木','金','土'];
+const S = {
+  staff: [], shiftTypes: [], targets: [], months: [],
+  monthKey: '', cells: {}, staffIds: [], holidays: {},
+  dirty: false, draft: new Set(), brush: null, tab: 'grid', pin: '',
+};
+const key = (sid, d) => sid + '|' + d;
+const cellOf = (sid, d) => S.cells[key(sid, d)] || { oplus: '', value: '' };
+const typeOf = label => S.shiftTypes.find(t => t.label === label);
+const catOf = label => { const t = typeOf(label); return t ? t.category : (label ? 'その他' : ''); };
+const staffById = id => S.staff.find(s => s.id === id);
+const sortByOrder = list => list.slice().sort((a, b) => (Number(a.order) || 999) - (Number(b.order) || 999));
+
+function daysOf(mk) {
+  const [y, m] = mk.split('-').map(Number);
+  const n = new Date(y, m, 0).getDate();
+  const out = [];
+  for (let d = 1; d <= n; d++) {
+    const dt = new Date(y, m - 1, d);
+    out.push({ date: mk + '-' + String(d).padStart(2, '0'), d, dow: dt.getDay() });
+  }
+  return out;
+}
+function dayClass(day) {
+  if (day.dow === 0 || S.holidays[day.date]) return 'sun';
+  if (day.dow === 6) return 'sat';
+  return '';
+}
+function shiftMonth(mk, diff) {
+  const [y, m] = mk.split('-').map(Number);
+  const dt = new Date(y, m - 1 + diff, 1);
+  return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0');
+}
+function monthStaff() { return S.staffIds.map(staffById).filter(Boolean); }
+
+function setMonth(m) {
+  S.monthKey = m.monthKey;
+  S.cells = {};
+  (m.cells || []).forEach(c => { S.cells[key(c.staffId, c.date)] = { oplus: c.oplus || '', value: c.value || '' }; });
+  S.holidays = {};
+  (m.holidays || []).forEach(h => { S.holidays[h.date] = h.name; });
+  let ids = m.meta && m.meta.staffIds ? String(m.meta.staffIds).split(',').filter(Boolean) : [];
+  if (!ids.length) {
+    const inCells = new Set((m.cells || []).map(c => c.staffId));
+    ids = sortByOrder(S.staff).filter(s => inCells.size ? inCells.has(s.id) : s.active !== 'いいえ').map(s => s.id);
+  }
+  S.staffIds = ids;
+  S.dirty = false; S.draft = new Set();
+  const [y, mo] = S.monthKey.split('-');
+  $('#monthLabel').textContent = y + '年' + Number(mo) + '月';
+}
+function markDirty() { S.dirty = true; const el = $('#dirtyMark'); if (el) el.hidden = false; }
+
+/* ========== 目安・集計 ========== */
+function monthWorkDays() {
+  const t = S.targets.find(x => x.monthKey === S.monthKey);
+  if (t && Number(t.workDays)) return Number(t.workDays);
+  return daysOf(S.monthKey).filter(d => d.dow !== 0 && d.dow !== 6 && !S.holidays[d.date]).length;
+}
+function staffTarget(st) {
+  const nums = (String(st.weeklyDays || '').normalize('NFKC').match(/\d+(\.\d+)?/g) || []).map(Number).filter(n => n > 0 && n <= 7);
+  if (!nums.length) return null;
+  const mw = monthWorkDays();
+  const lo = Math.round(Math.min(...nums) * mw / 5), hi = Math.round(Math.max(...nums) * mw / 5);
+  return { lo, hi };
+}
+function rowSummary(st) {
+  const days = daysOf(S.monthKey);
+  let work = 0, paid = 0;
+  days.forEach(d => {
+    const c = catOf(cellOf(st.id, d.date).value);
+    if (c === '出勤') work++; else if (c === '有給') paid++;
+  });
+  const t = staffTarget(st);
+  let cls = '';
+  if (t) cls = work < t.lo ? 'low' : work > t.hi ? 'high' : 'ok';
+  return { work, paid, off: days.length - work - paid, weekly: (work / (days.length / 7)).toFixed(1), t, cls };
+}
+function dailyCount(date, group) {
+  return S.staffIds.filter(id => { const t = typeOf(cellOf(id, date).value); return t && t.dailyGroup === group; }).length;
+}
+
+/* ========== 画面：シフト表 ========== */
+function renderGrid() {
+  const types = sortByOrder(S.shiftTypes);
+  $('#app').innerHTML = `
+    <div class="card">
+      <div class="row">
+        <div class="palette" id="palette">
+          <button class="chip ${S.brush === null ? 'on' : ''}" data-b="">タップで選ぶ</button>
+          ${types.map(t => `<button class="chip ${S.brush === t.label ? 'on' : ''}" data-b="${esc(t.label)}" style="background:${esc(t.color || '#eee')}">${esc(t.short || t.label)}</button>`).join('')}
+          <button class="chip erase ${S.brush === '__erase' ? 'on' : ''}" data-b="__erase">消す</button>
+        </div>
+      </div>
+      <div class="row">
+        <span class="hint gridhint" style="margin:0">ペンを選ぶと、タップした所にそのシフトが入ります。「タップで選ぶ」はマスごとに選びます。</span>
+        <span class="spacer"></span>
+        <span class="dirty" id="dirtyMark" ${S.dirty ? '' : 'hidden'}>● 保存していない変更があります</span>
+        <button class="btn" id="autoBtn">空いている所を自動で埋める</button>
+        <button class="btn primary" id="saveBtn">保存</button>
+      </div>
+    </div>
+    <div class="gridwrap" id="gridwrap"><table class="grid" id="grid"></table></div>
+    <div class="legend">
+      <span><i></i>oplusから来た予定（希望休など）</span>
+      <span><i class="c"></i>oplusの予定と違うシフトが入っている</span>
+      <span>出勤の色：<b class="ok">目安どおり</b>／<b class="wn">少ない</b>／<b class="ng">多い</b></span>
+    </div>`;
+  drawTable();
+  $('#palette').onclick = e => {
+    const b = e.target.closest('[data-b]'); if (!b) return;
+    S.brush = b.dataset.b === '' ? null : b.dataset.b;
+    document.querySelectorAll('#palette .chip').forEach(c => c.classList.toggle('on', c === b));
+  };
+  $('#grid').onclick = e => {
+    const td = e.target.closest('td.cell'); if (!td) return;
+    onCell(td.dataset.s, td.dataset.d).catch(() => {});
+  };
+  $('#saveBtn').onclick = e => busy(e.currentTarget, saveMonth);
+  $('#autoBtn').onclick = e => busy(e.currentTarget, autoDraft);
+}
+
+function drawTable() {
+  const days = daysOf(S.monthKey);
+  const staff = monthStaff();
+  const head1 = days.map(d => `<th class="${dayClass(d)}" title="${esc(S.holidays[d.date] || '')}">${d.d}</th>`).join('');
+  const head2 = days.map(d => `<th class="${dayClass(d)}">${DOW[d.dow]}${S.holidays[d.date] ? '祝' : ''}</th>`).join('');
+  const body = staff.map(st => {
+    const sm = rowSummary(st);
+    const cells = days.map(d => {
+      const c = cellOf(st.id, d.date);
+      const t = typeOf(c.value);
+      const cls = ['cell', dayClass(d)];
+      if (c.oplus) cls.push('opl');
+      if (c.oplus && c.value !== c.oplus) cls.push('conflict');
+      if (S.draft.has(key(st.id, d.date))) cls.push('draft');
+      const style = t && t.color ? `style="background:${esc(t.color)}"` : '';
+      return `<td class="${cls.join(' ')}" ${style} data-s="${st.id}" data-d="${d.date}" title="${esc(c.oplus ? 'oplus：' + c.oplus : '')}">${esc(t ? (t.short || t.label) : c.value)}</td>`;
+    }).join('');
+    return `<tr><td class="name"><b>${esc(st.name)}</b><small>${esc(st.weeklyDays ? '週' + st.weeklyDays : '')} ${esc(st.hours || '')}</small></td>${cells}
+      <td class="sum ${sm.cls}">${sm.work}</td><td class="sum">${sm.t ? (sm.t.lo === sm.t.hi ? sm.t.lo : sm.t.lo + '〜' + sm.t.hi) : '-'}</td>
+      <td class="sum">${sm.paid}</td><td class="sum">${sm.off}</td><td class="sum">${sm.weekly}</td></tr>`;
+  }).join('');
+  const foot = ['B型', '花屋'].map(g => `<tr><td class="name"><b>${g} 人数</b></td>${days.map(d => `<td class="${dayClass(d)}">${dailyCount(d.date, g) || ''}</td>`).join('')}<td colspan="5"></td></tr>`).join('');
+  $('#grid').innerHTML = `
+    <thead><tr><th class="name" rowspan="2">スタッフ</th>${head1}<th>出勤</th><th>目安</th><th>有給</th><th>休日</th><th>週平均</th></tr>
+    <tr>${head2}<th></th><th></th><th></th><th></th><th></th></tr></thead>
+    <tbody>${body || `<tr><td class="name" colspan="${days.length + 6}">この月のスタッフがいません。「oplusから取り込み」か「設定」で追加してください。</td></tr>`}</tbody>
+    <tfoot>${foot}</tfoot>`;
+}
+
+async function onCell(sid, date) {
+  await ensureAdmin();
+  if (S.brush === null) return openPicker(sid, date);
+  applyCell(sid, date, S.brush === '__erase' ? '' : S.brush);
+}
+function applyCell(sid, date, value) {
+  const c = Object.assign({}, cellOf(sid, date));
+  if (c.oplus && value && value !== c.oplus && catOf(value) !== '休み') {
+    if (!confirm(`oplusでは「${c.oplus}」になっている日です。「${value}」を入れますか？`)) return;
+  }
+  c.value = value;
+  S.cells[key(sid, date)] = c;
+  S.draft.delete(key(sid, date));
+  markDirty();
+  drawTable();
+}
+function openPicker(sid, date) {
+  const st = staffById(sid); const c = cellOf(sid, date);
+  const [, m, d] = date.split('-');
+  const dow = DOW[new Date(date.replace(/-/g, '/')).getDay()];
+  const sh = $('#sheet');
+  sh.innerHTML = `<div class="panel">
+      <h3>${esc(st.name)}　${Number(m)}月${Number(d)}日（${dow}）</h3>
+      ${c.oplus ? `<p class="hint">oplusの予定：<b>${esc(c.oplus)}</b></p>` : ''}
+      <div class="opts">
+        ${sortByOrder(S.shiftTypes).map(t => `<button data-v="${esc(t.label)}" style="background:${esc(t.color || '#f5f5f5')}">${esc(t.label)}</button>`).join('')}
+        <button data-v="" style="background:#fff">空にする</button>
+      </div>
+      <button class="btn" data-close style="width:100%">閉じる</button></div>`;
+  sh.hidden = false;
+  sh.onclick = e => {
+    if (e.target === sh || e.target.closest('[data-close]')) { sh.hidden = true; return; }
+    const b = e.target.closest('[data-v]'); if (!b) return;
+    sh.hidden = true; applyCell(sid, date, b.dataset.v);
+  };
+}
+
+async function saveMonth() {
+  const pin = await ensureAdmin();
+  const cells = [];
+  const ids = new Set(S.staffIds);
+  Object.keys(S.cells).forEach(k => {
+    const [sid, date] = k.split('|');
+    if (!ids.has(sid) || date.slice(0, 7) !== S.monthKey) return;
+    const c = S.cells[k];
+    if (c.oplus || c.value) cells.push({ staffId: sid, date, oplus: c.oplus, value: c.value });
+  });
+  const r = await api('apiSaveMonth', pin, S.monthKey, { staffIds: S.staffIds, cells });
+  S.dirty = false; S.draft = new Set();
+  if (!S.months.find(m => m.monthKey === S.monthKey)) S.months.push({ monthKey: S.monthKey });
+  toast(`保存しました（${r.saved}件）`);
+  render();
+}
+
+// 目安の日数に届くまで、空いている平日を既定シフトで埋める（下書き）
+async function autoDraft() {
+  await ensureAdmin();
+  const days = daysOf(S.monthKey);
+  const fallback = sortByOrder(S.shiftTypes).find(t => t.category === '出勤' && t.dailyGroup === 'B型');
+  const plan = monthStaff().map(st => {
+    const t = staffTarget(st);
+    const shift = typeOf(st.defaultShift) ? st.defaultShift : (fallback && fallback.label);
+    const fixed = (String(st.fixedDays || '').match(/[月火水木金土日]/g) || []).map(x => DOW.indexOf(x));
+    const noSat = /土/.test(st.note || '') && /休/.test(st.note || '');
+    const cand = days.filter(d => {
+      const c = cellOf(st.id, d.date);
+      if (c.oplus || c.value) return false;
+      if (fixed.length) return fixed.indexOf(d.dow) >= 0;
+      if (d.dow === 0 || S.holidays[d.date]) return false;
+      if (noSat && d.dow === 6) return false;
+      return true;
+    });
+    return { st, t, shift, cand };
+  }).filter(p => p.t && p.shift);
+  if (!plan.length) return toast('目安の日数（設定の「週の出勤日数」）が入っているスタッフがいません');
+  if (!confirm('目安の日数に届いていない人の空いている日に、既定のシフトを入れます。\n入れた後に確認して「保存」を押してください。よろしいですか？')) return;
+  plan.sort((a, b) => a.cand.length - b.cand.length);
+  let added = 0;
+  plan.forEach(p => {
+    const group = (typeOf(p.shift) || {}).dailyGroup;
+    let need = Math.round((p.t.lo + p.t.hi) / 2) - rowSummary(p.st).work;
+    const pool = p.cand.slice();
+    while (need > 0 && pool.length) {
+      // その日の同じ区分の人数が少ない日から入れる（同数なら前の方）
+      pool.sort((a, b) => (group ? dailyCount(a.date, group) - dailyCount(b.date, group) : 0) || a.d - b.d);
+      const d = pool.shift();
+      S.cells[key(p.st.id, d.date)] = { oplus: '', value: p.shift };
+      S.draft.add(key(p.st.id, d.date));
+      need--; added++;
+    }
+  });
+  if (added) markDirty();
+  drawTable();
+  toast(added ? `${added}マス入れました（斜体が自動で入れた所）。確認して保存してください` : '埋める必要がある所はありませんでした');
+}
+
+/* ========== 画面：oplusから取り込み ========== */
+let importParsed = null;
+function renderImport() {
+  $('#app').innerHTML = `
+    <div class="card">
+      <h2>oplusの予定を取り込む</h2>
+      <p class="hint">oplusから出した表（1行目に「スタッフ名・社員番号・日付…」が並んだもの）を、下の欄に貼り付けるか、CSVファイルを選んでください。<br>
+      今までの「oplus-D」シートに貼っていたものと同じ形でOKです。</p>
+      <div class="row" style="margin-bottom:8px"><input type="file" id="csvFile" accept=".csv,.tsv,.txt"></div>
+      <textarea id="pasteArea" placeholder="ここに貼り付け"></textarea>
+      <div class="row" style="margin-top:8px"><button class="btn primary" id="parseBtn">内容を確認する</button></div>
+    </div>
+    <div id="importPreview"></div>`;
+  $('#csvFile').onchange = e => {
+    const f = e.target.files[0]; if (!f) return;
+    const rd = new FileReader();
+    rd.onload = () => { $('#pasteArea').value = decodeText(rd.result); };
+    rd.readAsArrayBuffer(f);
+  };
+  $('#parseBtn').onclick = () => {
+    try { importParsed = parseOplus($('#pasteArea').value); showImportPreview(); }
+    catch (e) { toast(e.message); }
+  };
+}
+function decodeText(buf) {
+  const u8 = new Uint8Array(buf);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(u8).replace(/^﻿/, ''); }
+  catch (e) { return new TextDecoder('shift_jis').decode(u8); }
+}
+function splitRows(text) {
+  const delim = text.indexOf('\t') >= 0 ? '\t' : ',';
+  const rows = []; let row = [], cur = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"' && text[i + 1] === '"') { cur += '"'; i++; } else if (ch === '"') q = false; else cur += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === delim) { row.push(cur); cur = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cur); rows.push(row); row = []; cur = ''; }
+    else cur += ch;
+  }
+  if (cur || row.length) { row.push(cur); rows.push(row); }
+  return rows.map(r => r.map(x => x.trim()));
+}
+function parseDateCell(v, fallbackYm) {
+  const s = String(v).normalize('NFKC');
+  let m = s.match(/(\d{4})[\/\-年](\d{1,2})[\/\-月](\d{1,2})/);
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  m = s.match(/^(\d{1,2})[\/月](\d{1,2})日?/);
+  if (m && fallbackYm) {
+    let y = Number(fallbackYm.slice(0, 4));
+    if (Number(m[1]) < Number(fallbackYm.slice(5)) - 6) y++;
+    return `${y}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
+  }
+  return '';
+}
+function parseOplus(text) {
+  const rows = splitRows(text || '').filter(r => r.some(Boolean));
+  if (!rows.length) throw new Error('貼り付けた内容が空です');
+  const hi = rows.findIndex(r => r.filter(v => parseDateCell(v, S.monthKey)).length >= 5);
+  if (hi < 0) throw new Error('日付が並んだ見出しの行が見つかりません（1行目に日付を並べてください）');
+  const head = rows[hi];
+  const dateCols = [];
+  head.forEach((v, i) => { const d = parseDateCell(v, S.monthKey); if (d) dateCols.push({ i, d }); });
+  const monthKey = dateCols[0].d.slice(0, 7);
+  const cols = dateCols.filter(c => c.d.slice(0, 7) === monthKey);
+  let nameCol = head.findIndex(v => /名/.test(v)); if (nameCol < 0) nameCol = 0;
+  const empCol = head.findIndex(v => /番号|社員|ID/i.test(v));
+  const list = [];
+  rows.slice(hi + 1).forEach(r => {
+    const name = (r[nameCol] || '').trim();
+    if (!name || /^(合計|計|B型シフト|花屋シフト)$/.test(name)) return;
+    const vals = {};
+    cols.forEach(c => { if (r[c.i]) vals[c.d] = r[c.i]; });
+    list.push({ name, empNo: empCol >= 0 ? (r[empCol] || '') : '', vals });
+  });
+  if (!list.length) throw new Error('スタッフの行が見つかりません');
+  return { monthKey, dates: cols.map(c => c.d), rows: list };
+}
+const normName = s => String(s || '').normalize('NFKC').replace(/[\s（）()]/g, '');
+function findStaff(name, empNo) {
+  return S.staff.find(s => empNo && String(s.empNo) === String(empNo))
+    || S.staff.find(s => normName(s.name) === normName(name))
+    || S.staff.find(s => normName(s.name).indexOf(normName(name)) === 0 || normName(name).indexOf(normName(s.name)) === 0);
+}
+function showImportPreview() {
+  const p = importParsed;
+  const [y, m] = p.monthKey.split('-');
+  const marks = p.rows.reduce((n, r) => n + Object.keys(r.vals).length, 0);
+  const unknown = p.rows.filter(r => !findStaff(r.name, r.empNo));
+  const exists = S.months.some(x => x.monthKey === p.monthKey);
+  $('#importPreview').innerHTML = `
+    <div class="card">
+      <h2>${y}年${Number(m)}月の予定</h2>
+      <div class="stat"><div>スタッフ<b>${p.rows.length}人</b></div><div>予定が入っているマス<b>${marks}</b></div><div>日数<b>${p.dates.length}日</b></div></div>
+      ${unknown.length ? `<p class="wn">設定にいないスタッフ：${unknown.map(r => esc(r.name)).join('、')}（取り込むと設定に追加します）</p>` : ''}
+      ${exists ? `
+        <p class="hint">この月はもう作り始めています。どうしますか？</p>
+        <label class="row"><input type="radio" name="mode" value="keep" checked> 入れたシフトは残して、oplusの予定だけ新しくする</label>
+        <label class="row"><input type="radio" name="mode" value="reset"> 入れたシフトを消して、最初から作り直す</label>` : ''}
+      <div class="scrollx" style="margin-top:10px"><table class="list"><tr><th>スタッフ名</th><th>社員番号</th><th>予定</th></tr>
+        ${p.rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.empNo)}</td><td>${Object.keys(r.vals).map(d => Number(d.slice(8)) + '日' + esc(r.vals[d])).join(' ')}</td></tr>`).join('')}
+      </table></div>
+      <div class="row" style="margin-top:10px"><button class="btn primary" id="doImport">取り込んで保存する</button></div>
+    </div>`;
+  $('#doImport').onclick = e => busy(e.currentTarget, doImport);
+}
+async function doImport() {
+  const pin = await ensureAdmin();
+  const p = importParsed;
+  const existed = S.months.some(x => x.monthKey === p.monthKey);
+  const modeEl = document.querySelector('input[name=mode]:checked');
+  const mode = modeEl ? modeEl.value : 'keep';
+  // 新しいスタッフを設定に追加
+  const added = [];
+  p.rows.forEach(r => {
+    let st = findStaff(r.name, r.empNo);
+    if (!st) {
+      st = { id: 'new-' + Math.random().toString(36).slice(2), order: S.staff.length + 1, name: r.name, empNo: r.empNo, active: 'はい' };
+      S.staff.push(st); added.push(st);
+    } else if (r.empNo && !st.empNo) { st.empNo = r.empNo; added.push(st); }
+    r.staffId = st.id;
+  });
+  if (added.length) {
+    const saved = await api('apiSaveMaster', pin, 'staff', S.staff.map(s => Object.assign({}, s, { id: String(s.id).indexOf('new-') === 0 ? '' : s.id })));
+    // 仮IDを本IDに置き換え
+    p.rows.forEach(r => {
+      if (String(r.staffId).indexOf('new-') === 0) { const s = saved.find(x => x.name === r.name); r.staffId = s.id; }
+    });
+    S.staff = saved;
+  }
+  if (S.monthKey !== p.monthKey) {
+    if (S.dirty && !confirm('今の月の変更が保存されていません。破棄して進みますか？')) return;
+    setMonth(await api('apiLoadMonth', p.monthKey));
+  }
+  const next = {};
+  if (mode === 'keep') Object.assign(next, S.cells);
+  const ids = p.rows.map(r => r.staffId);
+  p.rows.forEach(r => {
+    p.dates.forEach(d => {
+      const k = key(r.staffId, d);
+      const old = S.cells[k] || { oplus: '', value: '' };
+      const oplus = r.vals[d] || '';
+      const handEntered = old.value && old.value !== old.oplus;
+      const value = mode === 'keep' && handEntered ? old.value : oplus;
+      if (oplus || value) next[k] = { oplus, value }; else delete next[k];
+    });
+  });
+  S.cells = next;
+  S.staffIds = ids.concat(mode === 'keep' && existed ? S.staffIds.filter(id => ids.indexOf(id) < 0) : []);
+  await saveMonth();
+  importParsed = null;
+  switchTab('grid');
+}
+
+/* ========== 画面：oplusへ出力 ========== */
+function outputTable() {
+  const days = daysOf(S.monthKey);
+  const head = ['スタッフ名', '社員番号'].concat(days.map(d => d.date.replace(/-/g, '/')));
+  let count = 0;
+  const rows = monthStaff().map(st => [st.name, st.empNo || ''].concat(days.map(d => {
+    const c = cellOf(st.id, d.date); const t = typeOf(c.value);
+    if (c.oplus || !c.value || (t && t.toOplus === 'しない')) return '';
+    count++; return c.value;
+  })));
+  return { table: [head].concat(rows), count };
+}
+function renderOutput() {
+  const { table, count } = outputTable();
+  const days = daysOf(S.monthKey);
+  const conflicts = [];
+  monthStaff().forEach(st => days.forEach(d => {
+    const c = cellOf(st.id, d.date);
+    if (c.oplus && c.value !== c.oplus) conflicts.push({ st, d, c });
+  }));
+  const noEmp = monthStaff().filter(s => !s.empNo);
+  $('#app').innerHTML = `
+    ${S.dirty ? '<div class="card wn">保存していない変更があります。先に「シフト表」で保存してください。</div>' : ''}
+    <div class="card">
+      <h2>oplusに入れるシフト（${count}件）</h2>
+      <p class="hint">oplusでまだ空いている日に入れたシフトだけを出します（今までの「出力」シートと同じ）。設定で「oplusに出す＝しない」にしたもの（×・法定休日など）は出しません。</p>
+      <div class="row">
+        <button class="btn primary" id="dlCsv">CSVをダウンロード</button>
+        <button class="btn" id="copyTsv">表をコピー（スプレッドシートに貼り付け用）</button>
+        <button class="btn" id="toSheet">スプレッドシートに書き出す</button>
+      </div>
+      <div id="sheetLink" class="hint"></div>
+      ${noEmp.length ? `<p class="wn">社員番号がないスタッフ：${noEmp.map(s => esc(s.name)).join('、')}</p>` : ''}
+      <div class="scrollx" style="margin-top:10px"><table class="list" style="font-size:12px;white-space:nowrap">
+        <tr>${table[0].map((h, i) => `<th>${i < 2 ? esc(h) : Number(h.slice(8))}</th>`).join('')}</tr>
+        ${table.slice(1).map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}
+      </table></div>
+    </div>
+    <div class="card">
+      <h2>確認：oplusの予定と違う所（${conflicts.length}件）</h2>
+      <p class="hint">希望休などoplusに入っている予定の日に、別のシフトを入れた所です（今までの「check」シート）。</p>
+      ${conflicts.length ? `<table class="list"><tr><th>スタッフ</th><th>日付</th><th>oplus</th><th>入れたシフト</th></tr>
+        ${conflicts.map(x => `<tr><td>${esc(x.st.name)}</td><td>${x.d.d}日（${DOW[x.d.dow]}）</td><td>${esc(x.c.oplus)}</td><td class="ng">${esc(x.c.value || '（空）')}</td></tr>`).join('')}</table>`
+        : '<p class="ok">ありません</p>'}
+    </div>`;
+  const csv = table.map(r => r.map(v => /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v).join(',')).join('\r\n');
+  $('#dlCsv').onclick = () => {
+    const blob = new Blob(['﻿' + csv], { type: 'text/csv' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `松原シフト_oplus_${S.monthKey}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+  };
+  $('#copyTsv').onclick = async () => {
+    const tsv = table.map(r => r.join('\t')).join('\n');
+    try { await navigator.clipboard.writeText(tsv); toast('コピーしました'); }
+    catch (e) {
+      const ta = document.createElement('textarea'); ta.value = tsv; document.body.appendChild(ta); ta.select();
+      document.execCommand('copy'); ta.remove(); toast('コピーしました');
+    }
+  };
+  $('#toSheet').onclick = e => busy(e.currentTarget, async () => {
+    const pin = await ensureAdmin();
+    const r = await api('apiWriteOutput', pin, S.monthKey, table);
+    $('#sheetLink').innerHTML = `「${esc(r.sheet)}」に書き出しました：<a href="${esc(r.url)}" target="_blank">開く</a>`;
+  });
+}
+
+/* ========== 画面：設定 ========== */
+let edit = null;
+function renderSettings() {
+  if (!edit) edit = {
+    staff: sortByOrder(S.staff).map(s => Object.assign({}, s)),
+    types: sortByOrder(S.shiftTypes).map(t => Object.assign({}, t)),
+    targets: S.targets.slice().sort((a, b) => String(a.monthKey).localeCompare(String(b.monthKey))).map(t => Object.assign({}, t)),
+  };
+  const typeOpts = sel => `<option value="">（なし）</option>` + edit.types.map(t => `<option ${t.label === sel ? 'selected' : ''}>${esc(t.label)}</option>`).join('');
+  const inMonth = new Set(S.staffIds);
+  const [y, m] = S.monthKey.split('-');
+  $('#app').innerHTML = `
+    <div class="card">
+      <h2>${y}年${Number(m)}月に表示するスタッフ</h2>
+      <div class="row">${sortByOrder(S.staff).map(s => `<label class="row" style="min-height:40px;margin-right:10px"><input type="checkbox" class="inMonth" value="${s.id}" ${inMonth.has(s.id) ? 'checked' : ''}> ${esc(s.name)}</label>`).join('')}</div>
+      <p class="hint">変えたら「シフト表」で保存してください。</p>
+    </div>
+    <div class="card">
+      <h2>スタッフ</h2>
+      <p class="hint">「週の出勤日数」から1か月の出勤の目安を出します（例：5、3-4、2-3）。「決まった曜日」を入れると、自動で埋めるときにその曜日だけに入れます。</p>
+      <div class="scrollx"><table class="list" id="staffTbl"><tr><th></th><th>名前</th><th>社員番号</th><th>週の出勤日数</th><th>勤務時間</th><th>既定のシフト</th><th>決まった曜日</th><th>メモ</th><th>在籍</th><th></th></tr>
+        ${edit.staff.map((s, i) => `<tr data-i="${i}">
+          <td style="white-space:nowrap"><button class="btn small" data-up>↑</button><button class="btn small" data-down>↓</button></td>
+          <td><input data-f="name" value="${esc(s.name)}" style="min-width:110px"></td>
+          <td><input data-f="empNo" value="${esc(s.empNo)}" inputmode="numeric"></td>
+          <td><input data-f="weeklyDays" value="${esc(s.weeklyDays)}"></td>
+          <td><input data-f="hours" value="${esc(s.hours)}" placeholder="例：9:00-18:00"></td>
+          <td><select data-f="defaultShift">${typeOpts(s.defaultShift)}</select></td>
+          <td><input data-f="fixedDays" value="${esc(s.fixedDays)}" placeholder="例：月・火・水"></td>
+          <td><input data-f="note" value="${esc(s.note)}"></td>
+          <td><select data-f="active"><option ${s.active !== 'いいえ' ? 'selected' : ''}>はい</option><option ${s.active === 'いいえ' ? 'selected' : ''}>いいえ</option></select></td>
+          <td><button class="btn small" data-del>削除</button></td></tr>`).join('')}
+      </table></div>
+      <div class="row" style="margin-top:8px"><button class="btn" id="addStaff">＋スタッフを追加</button><span class="spacer"></span><button class="btn primary" id="saveStaff">スタッフを保存</button></div>
+    </div>
+    <div class="card">
+      <h2>シフトの種類</h2>
+      <p class="hint">種類：出勤／有給／休み（出勤日数・有給・休日の集計に使います）。人数の区分：日ごとの「B型 人数」「花屋 人数」に数えるもの。</p>
+      <div class="scrollx"><table class="list" id="typeTbl"><tr><th></th><th>名前（oplusと同じ表記）</th><th>表での略称</th><th>種類</th><th>人数の区分</th><th>oplusに出す</th><th>色</th><th></th></tr>
+        ${edit.types.map((t, i) => `<tr data-i="${i}">
+          <td style="white-space:nowrap"><button class="btn small" data-up>↑</button><button class="btn small" data-down>↓</button></td>
+          <td><input data-f="label" value="${esc(t.label)}" style="min-width:150px"></td>
+          <td><input data-f="short" value="${esc(t.short)}"></td>
+          <td><select data-f="category">${['出勤','有給','休み'].map(c => `<option ${t.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select></td>
+          <td><select data-f="dailyGroup">${['','B型','花屋'].map(c => `<option value="${c}" ${t.dailyGroup === c ? 'selected' : ''}>${c || '（数えない）'}</option>`).join('')}</select></td>
+          <td><select data-f="toOplus">${['する','しない'].map(c => `<option ${t.toOplus === c ? 'selected' : ''}>${c}</option>`).join('')}</select></td>
+          <td><input type="color" data-f="color" value="${esc(t.color || '#eeeeee')}" style="width:56px;padding:2px"></td>
+          <td><button class="btn small" data-del>削除</button></td></tr>`).join('')}
+      </table></div>
+      <div class="row" style="margin-top:8px"><button class="btn" id="addType">＋種類を追加</button><span class="spacer"></span><button class="btn primary" id="saveTypes">シフトの種類を保存</button></div>
+    </div>
+    <div class="card">
+      <h2>月ごとの出勤日数（年間休日表）</h2>
+      <p class="hint">週5日の人の1か月の出勤日数です。週の出勤日数が少ない人は、この日数から割合で目安を出します。入っていない月は、土日祝を除いた日数を使います。</p>
+      <div class="row" style="margin-bottom:8px"><input id="syncYear" type="number" value="${y}" style="width:100px"> 年を <button class="btn" id="syncTargets">年間休日表から取り込む</button></div>
+      <table class="list" id="tgtTbl"><tr><th>月（yyyy-MM）</th><th>出勤日数</th><th>休日合計</th><th></th></tr>
+        ${edit.targets.map((t, i) => `<tr data-i="${i}"><td><input data-f="monthKey" value="${esc(t.monthKey)}" placeholder="2027-01"></td><td><input data-f="workDays" value="${esc(t.workDays)}" inputmode="numeric"></td><td><input data-f="offDays" value="${esc(t.offDays)}" inputmode="numeric"></td><td><button class="btn small" data-del>削除</button></td></tr>`).join('')}
+      </table>
+      <div class="row" style="margin-top:8px"><button class="btn" id="addTgt">＋月を追加</button><span class="spacer"></span><button class="btn primary" id="saveTgts">出勤日数を保存</button></div>
+    </div>
+    <div class="card"><h2>管理者</h2><div class="row"><button class="btn" id="logout">この端末の管理者PINを消す</button></div></div>`;
+
+  document.querySelectorAll('.inMonth').forEach(cb => cb.onchange = () => {
+    const ids = sortByOrder(S.staff).filter(s => document.querySelector(`.inMonth[value="${s.id}"]`).checked).map(s => s.id);
+    // 今の並びを保ちつつ追加・削除
+    S.staffIds = S.staffIds.filter(id => ids.indexOf(id) >= 0).concat(ids.filter(id => S.staffIds.indexOf(id) < 0));
+    markDirty();
+  });
+  bindListTable('#staffTbl', edit.staff, () => ({ name: '', active: 'はい' }), '#addStaff');
+  bindListTable('#typeTbl', edit.types, () => ({ label: '', category: '出勤', dailyGroup: '', toOplus: 'する', color: '#eeeeee' }), '#addType');
+  bindListTable('#tgtTbl', edit.targets, () => ({ monthKey: S.monthKey }), '#addTgt');
+
+  $('#saveStaff').onclick = e => busy(e.currentTarget, async () => {
+    const pin = await ensureAdmin();
+    const list = edit.staff.filter(s => s.name).map((s, i) => Object.assign(s, { order: i + 1 }));
+    S.staff = await api('apiSaveMaster', pin, 'staff', list);
+    S.staffIds = S.staffIds.filter(id => staffById(id));
+    edit = null; toast('スタッフを保存しました'); renderSettings();
+  });
+  $('#saveTypes').onclick = e => busy(e.currentTarget, async () => {
+    const pin = await ensureAdmin();
+    const list = edit.types.filter(t => t.label).map((t, i) => Object.assign(t, { order: i + 1 }));
+    S.shiftTypes = await api('apiSaveMaster', pin, 'shiftTypes', list);
+    edit = null; toast('シフトの種類を保存しました'); renderSettings();
+  });
+  $('#saveTgts').onclick = e => busy(e.currentTarget, async () => {
+    const pin = await ensureAdmin();
+    const list = edit.targets.filter(t => /^\d{4}-\d{2}$/.test(t.monthKey));
+    S.targets = await api('apiSaveMaster', pin, 'targets', list);
+    edit = null; toast('出勤日数を保存しました'); renderSettings();
+  });
+  $('#syncTargets').onclick = e => busy(e.currentTarget, async () => {
+    const pin = await ensureAdmin();
+    S.targets = await api('apiSyncTargets', pin, $('#syncYear').value);
+    edit = null; toast('年間休日表から取り込みました'); renderSettings();
+  });
+  $('#logout').onclick = () => { PinStore.clear(); S.pin = ''; $('#adminBadge').hidden = true; toast('消しました'); };
+}
+// 表の入力・並べ替え・削除・追加を list に反映
+function bindListTable(sel, list, blank, addSel) {
+  const tbl = $(sel);
+  tbl.oninput = tbl.onchange = e => {
+    const tr = e.target.closest('tr[data-i]'); const f = e.target.dataset.f;
+    if (tr && f) list[Number(tr.dataset.i)][f] = e.target.value;
+  };
+  tbl.onclick = e => {
+    const tr = e.target.closest('tr[data-i]'); if (!tr) return;
+    const i = Number(tr.dataset.i);
+    if (e.target.closest('[data-del]')) { if (!confirm('この行を削除しますか？（保存するまで確定しません）')) return; list.splice(i, 1); }
+    else if (e.target.closest('[data-up]') && i > 0) list.splice(i - 1, 0, list.splice(i, 1)[0]);
+    else if (e.target.closest('[data-down]') && i < list.length - 1) list.splice(i + 1, 0, list.splice(i, 1)[0]);
+    else return;
+    renderSettings();
+  };
+  $(addSel).onclick = () => { list.push(blank()); renderSettings(); };
+}
+
+/* ========== 全体 ========== */
+function render() {
+  if (S.tab === 'grid') renderGrid();
+  else if (S.tab === 'import') renderImport();
+  else if (S.tab === 'output') renderOutput();
+  else renderSettings();
+}
+function switchTab(tab) {
+  S.tab = tab;
+  if (tab !== 'settings') edit = null;
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  render();
+}
+document.getElementById('tabs').onclick = e => { const b = e.target.closest('[data-tab]'); if (b) switchTab(b.dataset.tab); };
+async function goMonth(diff) {
+  if (S.dirty && !confirm('保存していない変更があります。破棄して月を移動しますか？')) return;
+  $('#monthLabel').textContent = '読み込み中…';
+  try { setMonth(await api('apiLoadMonth', shiftMonth(S.monthKey, diff))); edit = null; render(); }
+  catch (e) { toast(e.message); }
+}
+$('#prevMonth').onclick = () => goMonth(-1);
+$('#nextMonth').onclick = () => goMonth(1);
+window.addEventListener('beforeunload', e => { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+(async function init() {
+  try {
+    const b = await api('apiBootstrap');
+    Object.assign(S, { staff: b.staff, shiftTypes: b.shiftTypes, targets: b.targets, months: b.months });
+    setMonth(b.month);
+    if (PinStore.get()) { S.pin = PinStore.get(); $('#adminBadge').hidden = false; }
+    render();
+  } catch (e) { document.getElementById('app').textContent = '読み込みに失敗しました：' + e.message; }
+})();
+</script>

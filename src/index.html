@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="ja"><head><base target="_top"><meta charset="utf-8"><?!= include('css'); ?></head>
+<body>
+  <header>
+    <h1><?= APP_TITLE ?></h1>
+    <div class="month">
+      <button class="icon" id="prevMonth" aria-label="前の月">‹</button>
+      <span id="monthLabel">----年--月</span>
+      <button class="icon" id="nextMonth" aria-label="次の月">›</button>
+    </div>
+    <span id="adminBadge" class="badge" hidden>管理者</span>
+  </header>
+  <nav id="tabs">
+    <button data-tab="grid" class="on">シフト表</button>
+    <button data-tab="import">oplusから取り込み</button>
+    <button data-tab="output">oplusへ出力</button>
+    <button data-tab="settings">設定</button>
+  </nav>
+  <main id="app"><p class="loading">読み込み中…</p></main>
+  <div id="sheet" class="sheet" hidden></div>
+  <div id="toast"></div>
+  <?!= include('js'); ?>
+</body></html>
