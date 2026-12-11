@@ -136,6 +136,7 @@ function renderGrid() {
         <span class="hint gridhint" style="margin:0">ペンを選ぶと、タップした所にそのシフトが入ります。「タップで選ぶ」はマスごとに選びます。</span>
         <span class="spacer"></span>
         <span class="dirty" id="dirtyMark" ${S.dirty ? '' : 'hidden'}>● 保存していない変更があります</span>
+        <button class="btn" id="resetBtn">リセット</button>
         <button class="btn" id="aiBtn">AIに考えてもらう</button>
         <button class="btn" id="autoBtn">かんたん自動入力</button>
         <button class="btn primary" id="saveBtn">保存</button>
@@ -160,6 +161,7 @@ function renderGrid() {
   $('#saveBtn').onclick = e => busy(e.currentTarget, saveMonth);
   $('#autoBtn').onclick = e => busy(e.currentTarget, autoDraft);
   $('#aiBtn').onclick = () => openAiSheet();
+  $('#resetBtn').onclick = () => ensureAdmin().then(openResetSheet).catch(() => {});
 }
 
 function drawTable() {
@@ -287,6 +289,43 @@ async function autoDraft() {
   toast(added ? `${added}マス入れました（斜体が自動で入れた所）。確認して保存してください` : '埋める必要がある所はありませんでした');
 }
 
+
+
+/* ========== リセット ========== */
+function openResetSheet() {
+  const [y, m] = S.monthKey.split('-');
+  const sh = $('#sheet');
+  sh.innerHTML = `<div class="panel">
+      <h3>${y}年${Number(m)}月をリセット</h3>
+      <p class="hint">リセットした後に「保存」を押すまでは確定しません。保存しなければ、ページを開き直すと元に戻ります。</p>
+      <div class="opts" style="grid-template-columns:1fr">
+        <button data-mode="keep" style="background:#fff;text-align:left;padding:10px 14px"><b>入れたシフトを全部消す</b><br><small>oplusから取り込んだ予定（希望休など）は残します</small></button>
+        <button data-mode="all" style="background:#fff;text-align:left;padding:10px 14px"><b>すべて空にする</b><br><small>oplusの予定も消して、まっさらにします</small></button>
+      </div>
+      <button class="btn" data-close style="width:100%">やめる</button></div>`;
+  sh.hidden = false;
+  sh.onclick = e => {
+    if (e.target === sh || e.target.closest('[data-close]')) { sh.hidden = true; return; }
+    const b = e.target.closest('[data-mode]'); if (!b) return;
+    const all = b.dataset.mode === 'all';
+    if (!confirm(all ? 'oplusの予定も含めて、この月をすべて空にします。よろしいですか？' : '入れたシフトを全部消します（oplusの予定は残ります）。よろしいですか？')) return;
+    let n = 0;
+    Object.keys(S.cells).forEach(k => {
+      if (k.split('|')[1].slice(0, 7) !== S.monthKey) return;
+      const c = S.cells[k];
+      if (all) { delete S.cells[k]; n++; }
+      else if (c.value !== c.oplus) {
+        if (c.oplus) S.cells[k] = { oplus: c.oplus, value: c.oplus }; else delete S.cells[k];
+        n++;
+      }
+    });
+    S.draft = new Set();
+    sh.hidden = true;
+    if (n) markDirty();
+    drawTable();
+    toast(n ? `${n}マスをリセットしました。よければ「保存」を押してください` : 'リセットするマスはありませんでした');
+  };
+}
 
 /* ========== AIに考えてもらう ========== */
 function openAiSheet() {
