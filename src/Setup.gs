@@ -18,11 +18,17 @@ function setup() {
   if (def && ss.getSheets().length > 1) ss.deleteSheet(def);
 
   if (!readAll_('shiftTypes').length) replaceAll_('shiftTypes', defaultShiftTypes_());
+  if (!readAll_('rules').length) replaceAll_('rules', [
+    { id: Utilities.getUuid(), key: 'needWeekday', value: '3-4' },
+    { id: Utilities.getUuid(), key: 'needSaturday', value: '2-3' },
+    { id: Utilities.getUuid(), key: 'needSunday', value: '0' },
+    { id: Utilities.getUuid(), key: 'aiNote', value: '' },
+  ]);
   if (PROPS.getProperty('SOURCE_SS_ID') && !readAll_('staff').length) importFromOriginal();
 
   const still = ['ADMIN_PIN'].filter(k => !PROPS.getProperty(k));
   console.log(still.length ? '未設定のスクリプトプロパティ: ' + still.join(', ') : 'セットアップ完了');
-  console.log('任意: SOURCE_SS_ID（元のシフト表）, HOLIDAY_SS_ID（年間休日表）');
+  console.log('任意: SOURCE_SS_ID（元のシフト表）, HOLIDAY_SS_ID（年間休日表）, ANTHROPIC_API_KEY（AIで下書き）');
 }
 
 function defaultShiftTypes_() {

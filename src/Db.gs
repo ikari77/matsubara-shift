@@ -5,6 +5,7 @@ const SHEETS = {
   staff:      ['id', 'order', 'name', 'empNo', 'weeklyDays', 'hours', 'defaultShift', 'fixedDays', 'note', 'active'],
   shiftTypes: ['id', 'order', 'label', 'short', 'category', 'dailyGroup', 'toOplus', 'color'],
   targets:    ['id', 'monthKey', 'workDays', 'offDays'],
+  rules:      ['id', 'key', 'value'],
   months:     ['monthKey', 'staffIds', 'note', 'updatedAt'],
   shifts:     ['monthKey', 'staffId', 'date', 'oplus', 'value', 'updatedAt'],
 };

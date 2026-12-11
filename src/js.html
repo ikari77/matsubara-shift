@@ -40,7 +40,7 @@ async function busy(btn, fn) {
 /* ========== 状態 ========== */
 const DOW = ['日','月','火','水','木','金','土'];
 const S = {
-  staff: [], shiftTypes: [], targets: [], months: [],
+  staff: [], shiftTypes: [], targets: [], months: [], rules: {}, aiReady: false,
   monthKey: '', cells: {}, staffIds: [], holidays: {},
   dirty: false, draft: new Set(), brush: null, tab: 'grid', pin: '',
 };
@@ -136,7 +136,8 @@ function renderGrid() {
         <span class="hint gridhint" style="margin:0">ペンを選ぶと、タップした所にそのシフトが入ります。「タップで選ぶ」はマスごとに選びます。</span>
         <span class="spacer"></span>
         <span class="dirty" id="dirtyMark" ${S.dirty ? '' : 'hidden'}>● 保存していない変更があります</span>
-        <button class="btn" id="autoBtn">空いている所を自動で埋める</button>
+        <button class="btn" id="aiBtn">AIに考えてもらう</button>
+        <button class="btn" id="autoBtn">かんたん自動入力</button>
         <button class="btn primary" id="saveBtn">保存</button>
       </div>
     </div>
@@ -158,6 +159,7 @@ function renderGrid() {
   };
   $('#saveBtn').onclick = e => busy(e.currentTarget, saveMonth);
   $('#autoBtn').onclick = e => busy(e.currentTarget, autoDraft);
+  $('#aiBtn').onclick = () => openAiSheet();
 }
 
 function drawTable() {
@@ -283,6 +285,74 @@ async function autoDraft() {
   if (added) markDirty();
   drawTable();
   toast(added ? `${added}マス入れました（斜体が自動で入れた所）。確認して保存してください` : '埋める必要がある所はありませんでした');
+}
+
+
+/* ========== AIに考えてもらう ========== */
+function openAiSheet() {
+  const sh = $('#sheet');
+  const r = S.rules;
+  sh.innerHTML = `<div class="panel">
+      <h3>AI（Claude）に空いている所を考えてもらう</h3>
+      <p class="hint">空いているマスだけに、目安の日数・決まった曜日・日ごとの人数を考えてシフトを入れます。入るのは下書きです。確認してから「保存」を押してください。</p>
+      ${S.aiReady ? '' : '<p class="ng">スクリプトプロパティ ANTHROPIC_API_KEY が未登録のため、まだ使えません。</p>'}
+      <p class="hint" style="margin-bottom:4px">日ごとのB型の人数の目安：平日 <b>${esc(r.needWeekday || '指定なし')}</b> 人／土曜 <b>${esc(r.needSaturday || '指定なし')}</b> 人／日曜・祝日 <b>${esc(r.needSunday || '0')}</b> 人（設定で変更）</p>
+      <label class="hint" for="aiInst">今回だけの指示（なくてもOK）</label>
+      <textarea id="aiInst" style="min-height:90px;font-family:inherit" placeholder="例：15日は研修なので4人以上／寺岡さんは第2週を少なめに"></textarea>
+      <div class="row" style="margin-top:10px">
+        <button class="btn" data-close>やめる</button><span class="spacer"></span>
+        <button class="btn primary" id="aiRun" ${S.aiReady ? '' : 'disabled'}>考えてもらう</button>
+      </div>
+      <p class="hint" id="aiStatus"></p></div>`;
+  sh.hidden = false;
+  sh.onclick = e => { if (e.target === sh || e.target.closest('[data-close]')) sh.hidden = true; };
+  $('#aiRun').onclick = e => busy(e.currentTarget, async () => {
+    const pin = await ensureAdmin();
+    $('#aiStatus').textContent = '考えています…（30秒〜1分ほどかかります）';
+    try {
+      const r = await api('apiAiDraft', pin, aiPayload($('#aiInst').value.trim()));
+      sh.hidden = true;
+      applyAiResult(r);
+    } finally { const st = $('#aiStatus'); if (st) st.textContent = ''; }
+  });
+}
+function aiPayload(instruction) {
+  const days = daysOf(S.monthKey);
+  return {
+    monthKey: S.monthKey,
+    days: days.map(d => ({ date: d.date, dow: d.dow, holiday: !!S.holidays[d.date] })),
+    staff: monthStaff().map((st, i) => ({
+      no: i + 1, id: st.id, name: st.name, weeklyDays: st.weeklyDays, target: staffTarget(st),
+      hours: st.hours, defaultShift: st.defaultShift, fixedDays: st.fixedDays, note: st.note,
+      current: days.map(d => { const c = cellOf(st.id, d.date); return c.value || c.oplus || ''; }),
+    })),
+    types: sortByOrder(S.shiftTypes).map(t => ({ label: t.label, category: t.category, dailyGroup: t.dailyGroup })),
+    rules: S.rules, instruction,
+  };
+}
+function applyAiResult(r) {
+  let n = 0;
+  r.assignments.forEach(a => {
+    const c = cellOf(a.staffId, a.date);
+    if (c.value || c.oplus) return;
+    S.cells[key(a.staffId, a.date)] = { oplus: '', value: a.value };
+    S.draft.add(key(a.staffId, a.date)); n++;
+  });
+  if (n) markDirty();
+  drawTable();
+  const sh = $('#sheet');
+  sh.innerHTML = `<div class="panel">
+      <h3>AIが ${n} マス入れました</h3>
+      <p class="hint">斜体の所がAIが入れたシフトです。出勤の色（目安どおり・少ない・多い）と、下の人数を見て直してから「保存」してください。</p>
+      ${r.comment ? `<div class="card" style="background:var(--bg)"><b>AIからのひとこと</b><p style="margin:6px 0 0;line-height:1.7">${esc(r.comment)}</p></div>` : ''}
+      ${r.skipped && r.skipped.length ? `<p class="hint">入れられなかった所：${r.skipped.slice(0, 10).map(esc).join('、')}${r.skipped.length > 10 ? ' ほか' : ''}</p>` : ''}
+      <div class="row"><button class="btn" id="aiUndo">やっぱり取り消す</button><span class="spacer"></span><button class="btn primary" data-close>確認する</button></div></div>`;
+  sh.hidden = false;
+  sh.onclick = e => { if (e.target === sh || e.target.closest('[data-close]')) sh.hidden = true; };
+  $('#aiUndo').onclick = () => {
+    r.assignments.forEach(a => { const k = key(a.staffId, a.date); if (S.draft.has(k)) { delete S.cells[k]; S.draft.delete(k); } });
+    sh.hidden = true; drawTable(); toast('AIが入れた所を取り消しました');
+  };
 }
 
 /* ========== 画面：oplusから取り込み ========== */
@@ -566,6 +636,18 @@ function renderSettings() {
       </table>
       <div class="row" style="margin-top:8px"><button class="btn" id="addTgt">＋月を追加</button><span class="spacer"></span><button class="btn primary" id="saveTgts">出勤日数を保存</button></div>
     </div>
+    <div class="card">
+      <h2>日ごとの人数の目安（AI用）</h2>
+      <p class="hint">「AIに考えてもらう」で使います。B型の人数（設定で「B型」に数えるシフト）の目安です。例：3-4</p>
+      <div class="row">
+        <label>平日 <input id="rWd" value="${esc(S.rules.needWeekday || '')}" style="width:90px"></label>
+        <label>土曜 <input id="rSat" value="${esc(S.rules.needSaturday || '')}" style="width:90px"></label>
+        <label>日曜・祝日 <input id="rSun" value="${esc(S.rules.needSunday || '')}" style="width:90px"></label>
+      </div>
+      <p class="hint" style="margin-top:10px">AIへのいつもの注意（例：花屋シフトは月・水・金に1人ずつ／新人は必ず山﨑さんと同じ日）</p>
+      <textarea id="rNote" style="min-height:80px;font-family:inherit">${esc(S.rules.aiNote || '')}</textarea>
+      <div class="row" style="margin-top:8px"><span class="spacer"></span><button class="btn primary" id="saveRules">人数の目安を保存</button></div>
+    </div>
     <div class="card"><h2>管理者</h2><div class="row"><button class="btn" id="logout">この端末の管理者PINを消す</button></div></div>`;
 
   document.querySelectorAll('.inMonth').forEach(cb => cb.onchange = () => {
@@ -601,6 +683,12 @@ function renderSettings() {
     const pin = await ensureAdmin();
     S.targets = await api('apiSyncTargets', pin, $('#syncYear').value);
     edit = null; toast('年間休日表から取り込みました'); renderSettings();
+  });
+  $('#saveRules').onclick = e => busy(e.currentTarget, async () => {
+    const pin = await ensureAdmin();
+    const vals = { needWeekday: $('#rWd').value.trim(), needSaturday: $('#rSat').value.trim(), needSunday: $('#rSun').value.trim(), aiNote: $('#rNote').value.trim() };
+    await api('apiSaveMaster', pin, 'rules', Object.keys(vals).map(k => ({ key: k, value: vals[k] })));
+    S.rules = vals; toast('人数の目安を保存しました');
   });
   $('#logout').onclick = () => { PinStore.clear(); S.pin = ''; $('#adminBadge').hidden = true; toast('消しました'); };
 }
@@ -650,7 +738,8 @@ window.addEventListener('beforeunload', e => { if (S.dirty) { e.preventDefault()
 (async function init() {
   try {
     const b = await api('apiBootstrap');
-    Object.assign(S, { staff: b.staff, shiftTypes: b.shiftTypes, targets: b.targets, months: b.months });
+    Object.assign(S, { staff: b.staff, shiftTypes: b.shiftTypes, targets: b.targets, months: b.months, aiReady: b.aiReady });
+    S.rules = Object.fromEntries((b.rules || []).map(r => [r.key, r.value]));
     setMonth(b.month);
     if (PinStore.get()) { S.pin = PinStore.get(); $('#adminBadge').hidden = false; }
     render();

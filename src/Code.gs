@@ -41,6 +41,8 @@ function apiBootstrap() {
       staff: readAll_('staff'),
       shiftTypes: readAll_('shiftTypes'),
       targets: readAll_('targets'),
+      rules: readRules_(),
+      aiReady: !!PROPS.getProperty('ANTHROPIC_API_KEY'),
       months,
       month: loadMonth_(current),
     };
@@ -99,7 +101,7 @@ function apiSaveMonth(pin, monthKey, payload) {
 function apiSaveMaster(pin, name, list) {
   return wrap_(() => {
     assertAdmin_(pin);
-    if (['staff', 'shiftTypes', 'targets'].indexOf(name) < 0) throw new Error('保存できない種類です');
+    if (['staff', 'shiftTypes', 'targets', 'rules'].indexOf(name) < 0) throw new Error('保存できない種類です');
     list = (list || []).map(o => Object.assign({}, o, { id: o.id || Utilities.getUuid() }));
     replaceAll_(name, list);
     return list;
@@ -148,4 +150,8 @@ function apiWriteOutput(pin, monthKey, table) {
     sh.setFrozenRows(1); sh.setFrozenColumns(2);
     return { url: ss.getUrl() + '#gid=' + sh.getSheetId(), sheet: name };
   });
+}
+
+function readRules_() {
+  try { return readAll_('rules'); } catch (e) { return []; } // 古いデータ用シートには rules がない
 }
