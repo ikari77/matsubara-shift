@@ -24,17 +24,27 @@ async function ensureAdmin() {
   let pin = PinStore.get();
   if (!pin) pin = window.prompt('管理者PINを入力してください（変更・保存に必要です）') || '';
   if (!pin) throw new Error('PINが入力されませんでした');
-  try { await api('apiCheckPin', pin); PinStore.set(pin); S.pin = pin; $('#adminBadge').hidden = false; return pin; }
+  try { await api('apiCheckPin', pin); PinStore.set(pin); setAdmin(pin); return pin; }
   catch (e) { PinStore.clear(); toast(e.message); throw e; }
 }
 async function busy(btn, fn) {
   if (btn) btn.disabled = true;
   try { return await fn(); }
   catch (e) {
-    if (/PIN/.test(e.message)) { PinStore.clear(); S.pin = ''; $('#adminBadge').hidden = true; }
+    if (/PIN/.test(e.message)) { PinStore.clear(); setAdmin(''); }
     toast(e.message); console.error(e);
   }
   finally { if (btn) btn.disabled = false; }
+}
+
+// 管理者かどうかで、見られる画面を切り替える（管理者以外はシフト表だけ）
+function setAdmin(pin, silent) {
+  const was = !!S.pin;
+  S.pin = pin || '';
+  $('#adminBadge').hidden = !S.pin;
+  document.querySelectorAll('#tabs [data-admin]').forEach(b => { b.hidden = !S.pin; });
+  if (!S.pin && S.tab !== 'grid') { S.tab = 'grid'; document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === 'grid')); }
+  if (!silent && was !== !!S.pin && S.monthKey) render();
 }
 
 /* ========== 状態 ========== */
@@ -124,7 +134,8 @@ function dailyCount(date, group) {
 function renderGrid() {
   const types = sortByOrder(S.shiftTypes);
   $('#app').innerHTML = `
-    <div class="card">
+    ${S.pin ? '' : `<div class="card"><div class="row"><span class="hint" style="margin:0">シフト表を見ています（変更は管理者だけができます）</span><span class="spacer"></span><button class="btn" id="loginBtn">管理者として入る</button></div></div>`}
+    <div class="card" ${S.pin ? '' : 'hidden'}>
       <div class="row">
         <div class="palette" id="palette">
           <button class="chip ${S.brush === null ? 'on' : ''}" data-b="">タップで選ぶ</button>
@@ -159,6 +170,7 @@ function renderGrid() {
     onCell(td.dataset.s, td.dataset.d).catch(() => {});
   };
   $('#saveBtn').onclick = e => busy(e.currentTarget, saveMonth);
+  if ($('#loginBtn')) $('#loginBtn').onclick = e => busy(e.currentTarget, ensureAdmin);
   $('#autoBtn').onclick = e => busy(e.currentTarget, autoDraft);
   $('#aiBtn').onclick = () => openAiSheet();
   $('#resetBtn').onclick = () => ensureAdmin().then(openResetSheet).catch(() => {});
@@ -186,6 +198,7 @@ function drawTable() {
       <td class="sum">${sm.paid}</td><td class="sum">${sm.off}</td><td class="sum">${sm.weekly}</td></tr>`;
   }).join('');
   const foot = ['B型', '花屋'].map(g => `<tr><td class="name"><b>${g} 人数</b></td>${days.map(d => `<td class="${dayClass(d)}">${dailyCount(d.date, g) || ''}</td>`).join('')}<td colspan="5"></td></tr>`).join('');
+  $('#grid').classList.toggle('edit', !!S.pin);
   $('#grid').innerHTML = `
     <thead><tr><th class="name" rowspan="2">スタッフ</th>${head1}<th>出勤</th><th>目安</th><th>有給</th><th>休日</th><th>週平均</th></tr>
     <tr>${head2}<th></th><th></th><th></th><th></th><th></th></tr></thead>
@@ -194,7 +207,7 @@ function drawTable() {
 }
 
 async function onCell(sid, date) {
-  await ensureAdmin();
+  if (!S.pin) return; // 管理者以外は見るだけ
   if (S.brush === null) return openPicker(sid, date);
   applyCell(sid, date, S.brush === '__erase' ? '' : S.brush);
 }
@@ -336,8 +349,8 @@ function openAiSheet() {
       <p class="hint">空いているマスだけに、目安の日数・決まった曜日・日ごとの人数を考えてシフトを入れます。入るのは下書きです。確認してから「保存」を押してください。</p>
       ${S.aiReady ? '' : '<p class="ng">スクリプトプロパティ ANTHROPIC_API_KEY が未登録のため、まだ使えません。</p>'}
       <p class="hint" style="margin-bottom:4px">日ごとのB型の人数の目安：平日 <b>${esc(r.needWeekday || '指定なし')}</b> 人／土曜 <b>${esc(r.needSaturday || '指定なし')}</b> 人／日曜・祝日 <b>${esc(r.needSunday || '0')}</b> 人（設定で変更）</p>
-      <label class="hint" for="aiInst">今回だけの指示（なくてもOK）</label>
-      <textarea id="aiInst" style="min-height:90px;font-family:inherit" placeholder="例：15日は研修なので4人以上／寺岡さんは第2週を少なめに"></textarea>
+      <label class="hint" for="aiInst">今回の指示（なくてもOK。前回の内容が入っています）</label>
+      <textarea id="aiInst" style="min-height:90px;font-family:inherit" placeholder="例：15日は研修なので4人以上／寺岡さんは第2週を少なめに">${esc(S.rules.aiLastInstruction || '')}</textarea>
       <div class="row" style="margin-top:10px">
         <button class="btn" data-close>やめる</button><span class="spacer"></span>
         <button class="btn primary" id="aiRun" ${S.aiReady ? '' : 'disabled'}>考えてもらう</button>
@@ -353,12 +366,14 @@ function openAiSheet() {
     const timer = setInterval(() => { st.textContent = '考えています…（' + Math.round((Date.now() - t0) / 1000) + '秒）'; }, 1000);
     try {
       const pin = await ensureAdmin();
-      const r = await api('apiAiDraft', pin, aiPayload($('#aiInst').value.trim()));
+      const inst = $('#aiInst').value.trim();
+      S.rules.aiLastInstruction = inst;
+      const r = await api('apiAiDraft', pin, aiPayload(inst));
       sh.hidden = true;
       applyAiResult(r);
     } catch (err) {
       console.error(err);
-      if (/PIN/.test(err.message)) { PinStore.clear(); S.pin = ''; $('#adminBadge').hidden = true; }
+      if (/PIN/.test(err.message)) { PinStore.clear(); setAdmin(''); }
       st.className = 'ng';
       st.textContent = 'うまくいきませんでした（' + Math.round((Date.now() - t0) / 1000) + '秒）：' + (err.message || err);
     } finally { clearInterval(timer); btn.disabled = false; }
@@ -734,11 +749,11 @@ function renderSettings() {
   });
   $('#saveRules').onclick = e => busy(e.currentTarget, async () => {
     const pin = await ensureAdmin();
-    const vals = { needWeekday: $('#rWd').value.trim(), needSaturday: $('#rSat').value.trim(), needSunday: $('#rSun').value.trim(), aiNote: $('#rNote').value.trim() };
+    const vals = { needWeekday: $('#rWd').value.trim(), needSaturday: $('#rSat').value.trim(), needSunday: $('#rSun').value.trim(), aiNote: $('#rNote').value.trim(), aiLastInstruction: S.rules.aiLastInstruction || '' };
     await api('apiSaveMaster', pin, 'rules', Object.keys(vals).map(k => ({ key: k, value: vals[k] })));
     S.rules = vals; toast('人数の目安を保存しました');
   });
-  $('#logout').onclick = () => { PinStore.clear(); S.pin = ''; $('#adminBadge').hidden = true; toast('消しました'); };
+  $('#logout').onclick = () => { PinStore.clear(); setAdmin(''); toast('管理者をやめました（シフト表だけ見られる状態です）'); };
 }
 // 表の入力・並べ替え・削除・追加を list に反映
 function bindListTable(sel, list, blank, addSel) {
@@ -789,7 +804,7 @@ window.addEventListener('beforeunload', e => { if (S.dirty) { e.preventDefault()
     Object.assign(S, { staff: b.staff, shiftTypes: b.shiftTypes, targets: b.targets, months: b.months, aiReady: b.aiReady });
     S.rules = Object.fromEntries((b.rules || []).map(r => [r.key, r.value]));
     setMonth(b.month);
-    if (PinStore.get()) { S.pin = PinStore.get(); $('#adminBadge').hidden = false; }
+    setAdmin(PinStore.get(), true);
     render();
   } catch (e) { document.getElementById('app').textContent = '読み込みに失敗しました：' + e.message; }
 })();

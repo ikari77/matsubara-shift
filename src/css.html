@@ -47,8 +47,9 @@ table.grid{border-collapse:separate;border-spacing:0;font-size:13px}
 .grid td.name small{color:var(--sub);font-size:11px}
 .grid .sun{background:var(--sun)!important}
 .grid .sat{background:var(--sat)!important}
-.grid td.cell{height:44px;min-width:44px;cursor:pointer;font-size:12px;line-height:1.15;position:relative;user-select:none}
-.grid td.cell:hover{outline:2px solid var(--main);outline-offset:-2px}
+.grid td.cell{height:44px;min-width:44px;font-size:12px;line-height:1.15;position:relative;user-select:none}
+.grid.edit td.cell{cursor:pointer}
+.grid.edit td.cell:hover{outline:2px solid var(--main);outline-offset:-2px}
 .grid td.cell.opl::after{content:"";position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%;background:#9ca3af}
 .grid td.cell.conflict{outline:2px solid var(--bad);outline-offset:-2px}
 .grid td.cell.draft{font-style:italic}

@@ -13,6 +13,8 @@ function apiAiDraft(pin, payload) {
     const codeOf = {}, labelOf = {};
     work.forEach((t, i) => { codeOf[t.label] = codes[i]; labelOf[codes[i]] = t.label; });
 
+    // 次回のために指示を残す（失敗しても続ける）
+    try { saveRule_('aiLastInstruction', payload.instruction || ''); } catch (e) { console.warn(e); }
     const prompt = buildAiPrompt_(payload, work, codeOf);
     const t0 = Date.now();
     const res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
@@ -157,4 +159,9 @@ function parseJsonLoose_(text) {
   const a = s.indexOf('{'), b = s.lastIndexOf('}');
   if (a < 0 || b < a) throw new Error('AIの回答を読み取れませんでした');
   return JSON.parse(s.slice(a, b + 1));
+}
+
+function saveRule_(key, value) {
+  const cur = readRules_().find(r => r.key === key);
+  upsertBy_('rules', 'key', { id: cur ? cur.id : Utilities.getUuid(), key, value });
 }
