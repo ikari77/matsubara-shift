@@ -25,6 +25,7 @@ function apiAiDraft(pin, payload) {
         system: 'あなたは就労継続支援B型事業所のシフト作成担当です。条件を守って、空いているマスに入れるシフトを考えます。回答は指定されたJSONの形で返します。',
         messages: [{ role: 'user', content: prompt }],
         output_config: {
+          effort: PROPS.getProperty('AI_EFFORT') || 'low',
           format: {
             type: 'json_schema',
             schema: {

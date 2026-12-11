@@ -21,6 +21,7 @@
 | HOLIDAY_SS_ID | 年間休日表のID `1yL2d6r-AaT1uAEHbFrBHTJ_0eddsl98Xkg0Uy7RYWmY` | 任意 |
 | ANTHROPIC_API_KEY | 「AIに考えてもらう」用のAPIキー（Anthropic Console で発行） | 任意 |
 | AI_MODEL | 使うモデル（既定：claude-sonnet-5-5） | 任意 |
+| AI_EFFORT | AIがどこまでじっくり考えるか low / medium / high（既定：low＝速い） | 任意 |
 | HOLIDAY_SHEET | 年間休日表のシート名（既定：B型） | 任意 |
 | HOLIDAY_COL_WORK / HOLIDAY_COL_OFF | 出勤日数／休日合計の列番号（既定：20=T列「光明池以外」, 19=S列） | 任意 |
 
