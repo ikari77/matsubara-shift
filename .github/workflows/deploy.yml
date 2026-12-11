@@ -12,6 +12,31 @@ jobs:
         with:
           node-version: 20
       - run: npm install -g @google/clasp@2.4.2
-      - run: echo '${{ secrets.CLASPRC_JSON }}' > ~/.clasprc.json
+      - name: Write clasp credentials
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+        run: |
+          printf '%s' "$CLASPRC_JSON" > /tmp/clasprc.json
+          if ! jq empty /tmp/clasprc.json 2>/dev/null; then
+            echo "::error::CLASPRC_JSON が正しいJSONではありません（貼り付けが途中で切れていないか確認）"; exit 1
+          fi
+          echo "CLASPRC_JSON の項目: $(jq -c 'keys' /tmp/clasprc.json)"
+          # clasp 3系の形式（tokens.default）なら、clasp 2系の形式に変換する
+          jq 'if .tokens then (.tokens.default // (.tokens | to_entries[0].value)) as $t | {
+                token: { access_token: $t.access_token, refresh_token: $t.refresh_token, scope: $t.scope,
+                         token_type: ($t.token_type // "Bearer"), expiry_date: ($t.expiry_date // 0) },
+                oauth2ClientSettings: { clientId: $t.client_id, clientSecret: $t.client_secret, redirectUri: "http://localhost" },
+                isLocalCreds: false }
+              else . end' /tmp/clasprc.json > ~/.clasprc.json
+          if [ "$(jq -r '.token.refresh_token // empty' ~/.clasprc.json)" = "" ]; then
+            echo "::error::CLASPRC_JSON に refresh_token が見つかりません"; exit 1
+          fi
       - run: clasp push -f
-      - run: clasp deploy -i "${{ secrets.DEPLOYMENT_ID }}" -d "auto $(date +%F_%H%M)"
+      - name: Deploy
+        env:
+          DEPLOYMENT_ID: ${{ secrets.DEPLOYMENT_ID }}
+        run: |
+          if [ -z "$DEPLOYMENT_ID" ]; then
+            echo "::warning::DEPLOYMENT_ID が未登録のため、コードの反映だけ行いました（Webアプリの更新はしていません）"; exit 0
+          fi
+          clasp deploy -i "$DEPLOYMENT_ID" -d "auto $(date +%F_%H%M)"
