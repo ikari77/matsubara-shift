@@ -306,15 +306,24 @@ function openAiSheet() {
       <p class="hint" id="aiStatus"></p></div>`;
   sh.hidden = false;
   sh.onclick = e => { if (e.target === sh || e.target.closest('[data-close]')) sh.hidden = true; };
-  $('#aiRun').onclick = e => busy(e.currentTarget, async () => {
-    const pin = await ensureAdmin();
-    $('#aiStatus').textContent = '考えています…（30秒〜1分ほどかかります）';
+  $('#aiRun').onclick = async e => {
+    const btn = e.currentTarget, st = $('#aiStatus');
+    btn.disabled = true;
+    const t0 = Date.now();
+    st.className = 'hint'; st.textContent = '考えています…（30秒〜1分ほどかかります）';
+    const timer = setInterval(() => { st.textContent = '考えています…（' + Math.round((Date.now() - t0) / 1000) + '秒）'; }, 1000);
     try {
+      const pin = await ensureAdmin();
       const r = await api('apiAiDraft', pin, aiPayload($('#aiInst').value.trim()));
       sh.hidden = true;
       applyAiResult(r);
-    } finally { const st = $('#aiStatus'); if (st) st.textContent = ''; }
-  });
+    } catch (err) {
+      console.error(err);
+      if (/PIN/.test(err.message)) { PinStore.clear(); S.pin = ''; $('#adminBadge').hidden = true; }
+      st.className = 'ng';
+      st.textContent = 'うまくいきませんでした（' + Math.round((Date.now() - t0) / 1000) + '秒）：' + (err.message || err);
+    } finally { clearInterval(timer); btn.disabled = false; }
+  };
 }
 function aiPayload(instruction) {
   const days = daysOf(S.monthKey);

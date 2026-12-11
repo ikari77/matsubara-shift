@@ -14,6 +14,7 @@ function apiAiDraft(pin, payload) {
     work.forEach((t, i) => { codeOf[t.label] = codes[i]; labelOf[codes[i]] = t.label; });
 
     const prompt = buildAiPrompt_(payload, work, codeOf);
+    const t0 = Date.now();
     const res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
       method: 'post',
       contentType: 'application/json',
@@ -34,7 +35,10 @@ function apiAiDraft(pin, payload) {
       try { msg = JSON.parse(body).error.message; } catch (e) {}
       throw new Error('AIの呼び出しに失敗しました（' + code + '）：' + msg);
     }
-    const text = JSON.parse(body).content.filter(c => c.type === 'text').map(c => c.text).join('');
+    const data = JSON.parse(body);
+    console.log('AI応答 ' + ((Date.now() - t0) / 1000) + '秒, stop=' + data.stop_reason + ', usage=' + JSON.stringify(data.usage));
+    if (data.stop_reason === 'max_tokens') throw new Error('AIの回答が長すぎて途中で切れました。もう一度試してください');
+    const text = data.content.filter(c => c.type === 'text').map(c => c.text).join('');
     const json = parseJsonLoose_(text);
 
     // 検証：空いているマスだけ、出勤の種類だけ、その月の日付だけ
