@@ -22,32 +22,41 @@ function apiAiDraft(pin, payload) {
       payload: JSON.stringify({
         model: PROPS.getProperty('AI_MODEL') || 'claude-sonnet-5-5',
         max_tokens: 8000,
-        system: 'あなたは就労継続支援B型事業所のシフト作成担当です。条件を守って、空いているマスに入れるシフトを考えます。回答は submit_shifts ツールで提出します。',
+        system: 'あなたは就労継続支援B型事業所のシフト作成担当です。条件を守って、空いているマスに入れるシフトを考えます。回答は指定されたJSONの形で返します。',
         messages: [{ role: 'user', content: prompt }],
-        tools: [{
-          name: 'submit_shifts',
-          description: '考えたシフトの下書きを提出する',
-          input_schema: {
-            type: 'object',
-            properties: {
-              rows: {
-                type: 'array',
-                description: 'シフトを入れるスタッフごとの行',
-                items: {
-                  type: 'object',
-                  properties: {
-                    no: { type: 'integer', description: 'スタッフの No.' },
-                    days: { type: 'object', description: 'キー=日にち（数字の文字列）、値=シフトの記号', additionalProperties: { type: 'string' } },
+        output_config: {
+          format: {
+            type: 'json_schema',
+            schema: {
+              type: 'object',
+              properties: {
+                rows: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      no: { type: 'integer' },
+                      entries: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: { day: { type: 'integer' }, code: { type: 'string' } },
+                          required: ['day', 'code'],
+                          additionalProperties: false,
+                        },
+                      },
+                    },
+                    required: ['no', 'entries'],
+                    additionalProperties: false,
                   },
-                  required: ['no', 'days'],
                 },
+                comment: { type: 'string' },
               },
-              comment: { type: 'string', description: '守れなかった条件や気をつける点（日本語2〜3文）' },
+              required: ['rows', 'comment'],
+              additionalProperties: false,
             },
-            required: ['rows', 'comment'],
           },
-        }],
-        tool_choice: { type: 'tool', name: 'submit_shifts' },
+        },
       }),
       muteHttpExceptions: true,
     });
@@ -62,15 +71,15 @@ function apiAiDraft(pin, payload) {
     const data = JSON.parse(body);
     console.log('AI応答 ' + ((Date.now() - t0) / 1000) + '秒, stop=' + data.stop_reason + ', usage=' + JSON.stringify(data.usage));
     if (data.stop_reason === 'max_tokens') throw new Error('AIの回答が長すぎて途中で切れました。もう一度試してください');
-    const tool = (data.content || []).find(c => c.type === 'tool_use');
+    if (data.stop_reason === 'refusal') throw new Error('AIが回答を断りました。指示の書き方を変えて試してください');
+    const text = (data.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
     let json;
-    if (tool && tool.input) json = tool.input;
-    else {
-      const text = (data.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
-      console.warn('ツール以外の回答: ' + text.slice(0, 1000));
-      try { json = parseJsonLoose_(text); }
-      catch (e) { throw new Error('AIの回答を読み取れませんでした（AIの返事：' + text.slice(0, 120) + '）'); }
-    }
+    try { json = parseJsonLoose_(text); }
+    catch (e) { console.warn('読めない回答: ' + text.slice(0, 1000)); throw new Error('AIの回答を読み取れませんでした（AIの返事：' + text.slice(0, 120) + '）'); }
+    // entries 形式を days 形式にそろえる
+    (json.rows || []).forEach(r => {
+      if (Array.isArray(r.entries)) { r.days = {}; r.entries.forEach(x => { r.days[String(x.day)] = x.code; }); }
+    });
 
     // 検証：空いているマスだけ、出勤の種類だけ、その月の日付だけ
     const days = payload.days.map(d => d.date);
@@ -139,8 +148,8 @@ function buildAiPrompt_(p, work, codeOf) {
     p.instruction ? '- 今回の指示：' + p.instruction : null,
     '',
     '## 回答のしかた',
-    'submit_shifts ツールで提出する。例：{"rows":[{"no":1,"days":{"4":"A","5":"A"}}],"comment":"…"}',
-    '- no はスタッフの No.、days のキーは日にち（数字）、値はシフトの記号',
+    'JSONで返す。例：{"rows":[{"no":1,"entries":[{"day":4,"code":"A"},{"day":5,"code":"A"}]}],"comment":"守れなかった条件や気をつける点を日本語で2〜3文"}',
+    '- no はスタッフの No.、day は日にち、code はシフトの記号',
     '- 入れるマスだけを書く。入れない人は rows に含めなくてよい',
   ].filter(x => x !== null).join('\n');
 }
